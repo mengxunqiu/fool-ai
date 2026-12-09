@@ -1,0 +1,51 @@
+{
+  "name": "fool-ai",
+  "productName": "愚者",
+  "version": "2.0.0",
+  "description": "住在你电脑里的本地 AI 助手：能读写文件、执行命令、连接任意 AI 模型",
+  "author": "Fool AI",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win",
+    "pack": "electron-builder --win --dir"
+  },
+  "devDependencies": {
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.fool.ai",
+    "productName": "愚者",
+    "asar": true,
+    "files": [
+      "main.js",
+      "preload.js",
+      "愚者/**/*",
+      "build/icon.ico"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "愚者",
+      "artifactName": "愚者-${version}-安装包.exe"
+    },
+    "portable": {
+      "artifactName": "愚者-${version}-绿色版.exe"
+    }
+  }
+}
