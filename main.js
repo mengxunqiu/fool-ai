@@ -71,6 +71,7 @@ function bootstrap() {
     createTray();
     registerShortcut();
     installAppMenu();
+    setTimeout(checkEngine, 2500);
     if (startupEnabled()) {
       app.setLoginItemSettings({ openAtLogin: true });
     }
@@ -257,3 +258,35 @@ ipcMain.handle('fool:quit', function () {
   app.quit();
   return true;
 });
+
+function findEngine() {
+  const cands = [
+    process.env.CLAUDE_BIN,
+    path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
+    path.join(app.getPath('home'), '.local', 'bin', 'claude.exe')
+  ].filter(Boolean);
+  for (const c of cands) {
+    try { if (fs.existsSync(c)) return c; } catch (e) {}
+  }
+  try {
+    const { execSync } = require('child_process');
+    const out = execSync('where.exe claude', { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).toString().trim().split(/\r?\n/)[0];
+    if (out && fs.existsSync(out)) return out;
+  } catch (e) {}
+  return '';
+}
+
+function checkEngine() {
+  if (findEngine()) return;
+  dialog.showMessageBox({
+    type: 'warning',
+    title: '还差一个 AI 引擎',
+    message: '没有找到 Claude Code',
+    detail: '愚者需要 Claude Code 作为 AI 引擎，它负责和模型通信。\n\n安装方法：\n1. 先装 Node.js：https://nodejs.org\n2. 打开 PowerShell 运行：\nnpm install -g @anthropic-ai/claude-code\n\n装好后重新打开愚者即可。',
+    buttons: ['打开安装文档', '我知道了'],
+    defaultId: 1,
+    cancelId: 1
+  }).then(function (r) {
+    if (r.response === 0) shell.openExternal('https://docs.claude.com/en/docs/claude-code/setup');
+  });
+}
