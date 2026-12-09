@@ -2627,71 +2627,157 @@ button { font-family: inherit; }
     send(inputEl.value);
   });
 
-  /* ---------------- speech ---------------- */
-  var speechRec = null;
+  /* ---------------- speech (local whisper) ---------------- */
+  var speechRecorder = null;
+  var speechStream = null;
+  var speechChunks = [];
   var speechListening = false;
   var speechBase = '';
+  var speechBusy = false;
+  var SPEECH_PLACEHOLDER = '写下你的问题，或拖入文件…';
 
-  function initSpeech() {
-    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      micBtn.classList.add('unsupported');
-      micBtn.title = '当前浏览器不支持语音输入';
-      return;
-    }
-    var r = new SR();
-    r.lang = 'zh-CN';
-    r.continuous = true;
-    r.interimResults = true;
-    r.onstart = function () {
-      speechListening = true;
-      micBtn.classList.add('listening');
-      statusHintEl.textContent = '正在听…按空格停止';
-      inputEl.placeholder = '正在听…';
-      updateSendState();
-    };
-    r.onresult = function (e) {
-      var finalTxt = '';
-      var interim = '';
-      for (var i = 0; i < e.results.length; i++) {
-        var seg = (e.results[i][0] && e.results[i][0].transcript) || '';
-        if (e.results[i].isFinal) finalTxt += seg;
-        else interim += seg;
-      }
-      inputEl.value = (speechBase + finalTxt + interim).trim();
-      autoResize();
-      updateSendState();
-    };
-    r.onerror = function (e) {
-      if (e.error === 'not-allowed') toast('没有麦克风权限，请在浏览器里允许使用麦克风');
-      else if (e.error === 'no-speech') toast('没有听到声音，再试一次');
-      else if (e.error === 'network') toast('语音服务暂时连不上，检查一下网络');
-      else if (e.error !== 'aborted') toast('语音识别出错：' + e.error);
-    };
-    r.onend = function () {
-      speechListening = false;
-      micBtn.classList.remove('listening');
-      statusHintEl.textContent = DEFAULT_HINT;
-      inputEl.placeholder = '写下你的问题，或拖入文件…';
-      inputEl.focus();
-      updateSendState();
-    };
-    speechRec = r;
+  function speechSupported() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   }
 
-  function startSpeech() {
-    if (!speechRec) { toast('当前浏览器不支持语音输入'); return; }
-    if (speechListening) return;
+  function initSpeech() {
+    if (!speechSupported()) {
+      micBtn.classList.add('unsupported');
+      micBtn.title = '当前环境不支持录音';
+      return;
+    }
+    micBtn.title = '语音输入（按空格）';
+  }
+
+  function encodeWav(samples, sampleRate) {
+    var buf = new ArrayBuffer(44 + samples.length * 2);
+    var view = new DataView(buf);
+    function wstr(off, str) {
+      for (var i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+    }
+    wstr(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    wstr(8, 'WAVE');
+    wstr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    wstr(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    var off = 44;
+    for (var k = 0; k < samples.length; k++) {
+      var v = Math.max(-1, Math.min(1, samples[k]));
+      view.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      off += 2;
+    }
+    return buf;
+  }
+
+  function stopTracks() {
+    if (speechStream) {
+      try { speechStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+      speechStream = null;
+    }
+  }
+
+  async function startSpeech() {
+    if (speechListening || speechBusy) return;
+    if (!speechSupported()) { toast('当前环境不支持录音'); return; }
+    try {
+      speechStream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+      });
+    } catch (e) {
+      toast('没有麦克风权限，请在系统设置里允许愚者使用麦克风');
+      return;
+    }
     speechBase = inputEl.value.trim() ? inputEl.value.trim() + ' ' : '';
-    try { speechRec.start(); } catch (e) {}
+    speechChunks = [];
+    try {
+      speechRecorder = new MediaRecorder(speechStream);
+    } catch (e) {
+      toast('录音启动失败');
+      stopTracks();
+      return;
+    }
+    speechRecorder.ondataavailable = function (ev) {
+      if (ev.data && ev.data.size) speechChunks.push(ev.data);
+    };
+    speechRecorder.onstop = function () { finishSpeech(); };
+    speechRecorder.start();
+    speechListening = true;
+    micBtn.classList.add('listening');
+    statusHintEl.textContent = '正在听…按空格停止';
+    inputEl.placeholder = '正在听…';
+    updateSendState();
   }
 
   function stopSpeech() {
-    if (speechRec && speechListening) {
-      try { speechRec.stop(); } catch (e) {}
+    if (speechRecorder && speechListening) {
+      speechListening = false;
+      micBtn.classList.remove('listening');
+      statusHintEl.textContent = '正在识别…';
+      try { speechRecorder.stop(); } catch (e) { finishSpeech(); }
     }
   }
 
+  async function finishSpeech() {
+    stopTracks();
+    speechListening = false;
+    micBtn.classList.remove('listening');
+    var blob = new Blob(speechChunks, { type: 'audio/webm' });
+    speechChunks = [];
+    if (!blob.size) {
+      statusHintEl.textContent = DEFAULT_HINT;
+      inputEl.placeholder = SPEECH_PLACEHOLDER;
+      return;
+    }
+    speechBusy = true;
+    statusHintEl.textContent = '正在识别…';
+    try {
+      var ab = await blob.arrayBuffer();
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var actx = new AC();
+      var decoded = await actx.decodeAudioData(ab);
+      try { actx.close(); } catch (e) {}
+      var rate = 16000;
+      var frames = Math.max(1, Math.ceil(decoded.duration * rate));
+      var off = new OfflineAudioContext(1, frames, rate);
+      var src = off.createBufferSource();
+      src.buffer = decoded;
+      src.connect(off.destination);
+      src.start(0);
+      var rendered = await off.startRendering();
+      var wav = encodeWav(rendered.getChannelData(0), rate);
+      var resp = await fetch('/api/transcribe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: wav
+      });
+      var j = await resp.json();
+      if (!resp.ok) throw new Error(j.error || '识别失败');
+      var text = String(j.text || '').trim();
+      if (text) {
+        inputEl.value = (speechBase + text).trim();
+        autoResize();
+        updateSendState();
+      } else {
+        toast('没听清，再说一次');
+      }
+    } catch (e) {
+      toast('语音识别失败：' + (e.message || '未知错误'));
+    } finally {
+      speechBusy = false;
+      statusHintEl.textContent = DEFAULT_HINT;
+      inputEl.placeholder = SPEECH_PLACEHOLDER;
+      inputEl.focus();
+      updateSendState();
+    }
+  }
   micBtn.addEventListener('click', function () {
     if (speechListening) stopSpeech(); else startSpeech();
   });

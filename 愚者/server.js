@@ -8,7 +8,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 const crypto = require('crypto');
 
-const PORT = 8765;
+const PORT = Number(process.env.FOOL_PORT) || 8765;
 const HOST = '127.0.0.1';
 const APP_DIR = __dirname;
 const HOME_DIR = process.env.FOOL_HOME ? path.resolve(process.env.FOOL_HOME) : APP_DIR;
@@ -22,6 +22,9 @@ const LOG_FILE = path.join(HOME_DIR, '运行日志.txt');
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 const USAGE_FILE = path.join(DATA_DIR, 'usage.json');
 const KEEP_ALIVE = process.env.FOOL_KEEPALIVE === '1';
+const WHISPER_DIR = process.env.FOOL_WHISPER || path.join(APP_DIR, '..', 'whisper');
+const WHISPER_EXE = path.join(WHISPER_DIR, 'main.exe');
+const WHISPER_MODEL = path.join(WHISPER_DIR, 'ggml-base-q5_1.bin');
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
 const MAX_REPORT_FILES = 30;
@@ -313,6 +316,92 @@ function diffWorkspace(before) {
   });
 }
 
+function readBinary(req, limit) {
+  return new Promise(function (resolve, reject) {
+    const chunks = [];
+    let size = 0;
+    req.on('data', function (chunk) {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('请求太大'));
+        try { req.destroy(); } catch (e) {}
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', function () { resolve(Buffer.concat(chunks)); });
+    req.on('error', reject);
+  });
+}
+
+function handleTranscribe(req, res) {
+  if (!fs.existsSync(WHISPER_EXE) || !fs.existsSync(WHISPER_MODEL)) {
+    sendJson(res, 500, { error: '本地语音模型未安装' });
+    return;
+  }
+  readBinary(req, 30 * 1024 * 1024).then(function (buf) {
+    if (!buf.length) { sendJson(res, 400, { error: '没有收到音频' }); return; }
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const id = crypto.randomBytes(6).toString('hex');
+    const wavPath = path.join(DATA_DIR, 'stt-' + id + '.wav');
+    const outPrefix = path.join(DATA_DIR, 'stt-' + id);
+    const txtPath = outPrefix + '.txt';
+    try { fs.writeFileSync(wavPath, buf); } catch (e) { sendJson(res, 500, { error: '保存音频失败' }); return; }
+
+    const threads = Math.max(2, Math.min(8, (os.cpus() ? os.cpus().length : 4) - 1));
+    const args = ['-m', WHISPER_MODEL, '-f', wavPath, '-l', 'zh', '-nt', '-otxt', '-of', outPrefix, '-t', String(threads)];
+    let stderr = '';
+    let finished = false;
+    let child;
+    try {
+      child = spawn(WHISPER_EXE, args, { cwd: WHISPER_DIR, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (e) {
+      try { fs.unlinkSync(wavPath); } catch (x) {}
+      sendJson(res, 500, { error: '语音识别启动失败：' + e.message });
+      return;
+    }
+
+    const timer = setTimeout(function () {
+      if (finished) return;
+      finished = true;
+      killTree(child);
+      cleanup();
+      sendJson(res, 504, { error: '识别超时，换短一点的句子再试' });
+    }, 120000);
+
+    function cleanup() {
+      try { fs.unlinkSync(wavPath); } catch (e) {}
+      try { fs.unlinkSync(txtPath); } catch (e) {}
+    }
+
+    child.stderr.on('data', function (d) {
+      if (stderr.length < 2000) stderr += d.toString();
+    });
+    child.on('error', function (e) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cleanup();
+      sendJson(res, 500, { error: '语音识别启动失败：' + e.message });
+    });
+    child.on('close', function (code) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      let text = '';
+      try { text = fs.readFileSync(txtPath, 'utf8'); } catch (e) {}
+      cleanup();
+      text = text.replace(/\[BLANK_AUDIO\]/gi, '').replace(/\(.*?\)/g, '').trim();
+      if (!text && code !== 0) {
+        sendJson(res, 500, { error: '识别失败', detail: stderr.replace(/\s+/g, ' ').slice(-300) });
+        return;
+      }
+      sendJson(res, 200, { text: text });
+    });
+  }).catch(function (e) {
+    sendJson(res, 500, { error: e.message || '读取音频失败' });
+  });
+}
 function buildPrompt(message, attachments) {
   const parts = [];
   const msg = String(message || '').trim();
@@ -1009,6 +1098,7 @@ server = http.createServer(function (req, res) {
   if (p === '/api/chat' && req.method === 'POST') { handleChat(req, res); return; }
   if (p === '/api/stop' && req.method === 'POST') { handleStop(req, res, url); return; }
   if (p === '/api/upload' && req.method === 'POST') { handleUpload(req, res, url); return; }
+  if (p === '/api/transcribe' && req.method === 'POST') { handleTranscribe(req, res); return; }
   if (p === '/api/file' && req.method === 'GET') { handleFile(req, res, url); return; }
   if (p === '/api/reveal' && req.method === 'POST') { handleReveal(req, res); return; }
   if (p === '/api/conversations' && req.method === 'GET') { handleConversationsGet(res); return; }

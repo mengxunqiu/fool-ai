@@ -58,6 +58,9 @@ function bootstrap() {
   process.env.FOOL_HOME = home;
   process.env.FOOL_WORKSPACE = ws;
   process.env.FOOL_KEEPALIVE = '1';
+  process.env.FOOL_WHISPER = app.isPackaged
+    ? path.join(process.resourcesPath, 'whisper')
+    : path.join(__dirname, 'whisper');
 
   try {
     require(path.join(__dirname, '愚者', 'server.js'));
@@ -67,6 +70,18 @@ function bootstrap() {
   }
 
   app.whenReady().then(function () {
+    try {
+      const ses = require('electron').session.defaultSession;
+      ses.setPermissionRequestHandler(function (wc, permission, callback) {
+        if (permission === 'media' || permission === 'microphone' || permission === 'audioCapture') return callback(true);
+        callback(false);
+      });
+      if (ses.setPermissionCheckHandler) {
+        ses.setPermissionCheckHandler(function (wc, permission) {
+          return permission === 'media' || permission === 'microphone' || permission === 'audioCapture';
+        });
+      }
+    } catch (e) {}
     createWindow();
     createTray();
     registerShortcut();

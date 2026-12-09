@@ -1,7 +1,7 @@
 {
   "name": "fool-ai",
   "productName": "愚者",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "住在你电脑里的本地 AI 助手：能读写文件、执行命令、连接任意 AI 模型",
   "author": "Fool AI",
   "license": "MIT",
@@ -30,8 +30,18 @@
     },
     "win": {
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "build/icon.ico"
     },
@@ -46,6 +56,18 @@
     },
     "portable": {
       "artifactName": "愚者-${version}-绿色版.exe"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "whisper",
+        "to": "whisper",
+        "filter": [
+          "main.exe",
+          "whisper.dll",
+          "SDL2.dll",
+          "ggml-base-q5_1.bin"
+        ]
+      }
+    ]
   }
 }
