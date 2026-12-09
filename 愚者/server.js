@@ -25,6 +25,7 @@ const KEEP_ALIVE = process.env.FOOL_KEEPALIVE === '1';
 const WHISPER_DIR = process.env.FOOL_WHISPER || path.join(APP_DIR, '..', 'whisper');
 const WHISPER_EXE = path.join(WHISPER_DIR, 'main.exe');
 const WHISPER_MODEL = path.join(WHISPER_DIR, 'ggml-base-q5_1.bin');
+const WHISPER_SERVER_PORT = Number(process.env.FOOL_WHISPER_PORT) || 8768;
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
 const MAX_REPORT_FILES = 30;
@@ -266,6 +267,8 @@ function shutdown(reason) {
   for (const rec of activeRequests.values()) {
     try { killTree(rec.child); } catch (e) {}
   }
+  try { if (whisperChild) killTree(whisperChild); } catch (e) {}
+  whisperChild = null;
   try { server.close(); } catch (e) {}
   setTimeout(function () { process.exit(0); }, 200);
 }
@@ -334,6 +337,108 @@ function readBinary(req, limit) {
   });
 }
 
+function whisperThreads() {
+  return Math.max(2, Math.min(8, (os.cpus() ? os.cpus().length : 4)));
+}
+
+let whisperChild = null;
+
+function startWhisperServer() {
+  const serverExe = path.join(WHISPER_DIR, 'server.exe');
+  if (!fs.existsSync(serverExe) || !fs.existsSync(WHISPER_MODEL)) return;
+  try {
+    whisperChild = spawn(serverExe, ['-m', WHISPER_MODEL, '--host', '127.0.0.1', '--port', String(WHISPER_SERVER_PORT), '-t', String(whisperThreads()), '-l', 'zh'], {
+      cwd: WHISPER_DIR,
+      windowsHide: true,
+      stdio: 'ignore'
+    });
+    whisperChild.on('exit', function () { whisperChild = null; });
+    whisperChild.on('error', function () { whisperChild = null; });
+    log('本地语音服务已启动，端口 ' + WHISPER_SERVER_PORT);
+  } catch (e) {
+    whisperChild = null;
+  }
+}
+
+function transcribeViaServer(buf) {
+  return new Promise(function (resolve, reject) {
+    if (!whisperChild) { reject(new Error('语音服务未启动')); return; }
+    const boundary = '----fool' + Date.now().toString(16);
+    const head = Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\n', 'utf8');
+    const tail = Buffer.from('\r\n--' + boundary + '--\r\n', 'utf8');
+    const body = Buffer.concat([head, buf, tail]);
+    const req = http.request({
+      host: '127.0.0.1',
+      port: WHISPER_SERVER_PORT,
+      path: '/inference',
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=' + boundary,
+        'content-length': String(body.length)
+      }
+    }, function (resp) {
+      let data = '';
+      resp.setEncoding('utf8');
+      resp.on('data', function (d) { data += d; });
+      resp.on('end', function () {
+        try { resolve(String(JSON.parse(data).text || '')); }
+        catch (e) { reject(new Error('识别服务返回异常')); }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(90000, function () { req.destroy(new Error('识别超时')); });
+    req.write(body);
+    req.end();
+  });
+}
+
+function transcribeViaCli(buf, cb) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const id = crypto.randomBytes(6).toString('hex');
+  const wavPath = path.join(DATA_DIR, 'stt-' + id + '.wav');
+  const outPrefix = path.join(DATA_DIR, 'stt-' + id);
+  const txtPath = outPrefix + '.txt';
+  try { fs.writeFileSync(wavPath, buf); } catch (e) { cb(e); return; }
+  const args = ['-m', WHISPER_MODEL, '-f', wavPath, '-l', 'zh', '-nt', '-otxt', '-of', outPrefix, '-t', String(whisperThreads())];
+  let stderr = '';
+  let child;
+  try {
+    child = spawn(WHISPER_EXE, args, { cwd: WHISPER_DIR, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (e) {
+    try { fs.unlinkSync(wavPath); } catch (x) {}
+    cb(e);
+    return;
+  }
+  let done = false;
+  const timer = setTimeout(function () {
+    if (done) return;
+    done = true;
+    killTree(child);
+    try { fs.unlinkSync(wavPath); } catch (e) {}
+    cb(new Error('识别超时'));
+  }, 120000);
+  child.stderr.on('data', function (d) { if (stderr.length < 2000) stderr += d.toString(); });
+  child.on('error', function (e) {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    try { fs.unlinkSync(wavPath); } catch (x) {}
+    cb(e);
+  });
+  child.on('close', function (code) {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    let text = '';
+    try { text = fs.readFileSync(txtPath, 'utf8'); } catch (e) {}
+    try { fs.unlinkSync(wavPath); } catch (e) {}
+    try { fs.unlinkSync(txtPath); } catch (e) {}
+    text = text.replace(/\[BLANK_AUDIO\]/gi, '').replace(/\(.*?\)/g, '').trim();
+    if (!text && code !== 0) { cb(new Error(stderr.replace(/\s+/g, ' ').slice(-300) || '识别失败')); return; }
+    cb(null, text);
+  });
+}
+
 function handleTranscribe(req, res) {
   if (!fs.existsSync(WHISPER_EXE) || !fs.existsSync(WHISPER_MODEL)) {
     sendJson(res, 500, { error: '本地语音模型未安装' });
@@ -341,62 +446,13 @@ function handleTranscribe(req, res) {
   }
   readBinary(req, 30 * 1024 * 1024).then(function (buf) {
     if (!buf.length) { sendJson(res, 400, { error: '没有收到音频' }); return; }
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const id = crypto.randomBytes(6).toString('hex');
-    const wavPath = path.join(DATA_DIR, 'stt-' + id + '.wav');
-    const outPrefix = path.join(DATA_DIR, 'stt-' + id);
-    const txtPath = outPrefix + '.txt';
-    try { fs.writeFileSync(wavPath, buf); } catch (e) { sendJson(res, 500, { error: '保存音频失败' }); return; }
-
-    const threads = Math.max(2, Math.min(8, (os.cpus() ? os.cpus().length : 4) - 1));
-    const args = ['-m', WHISPER_MODEL, '-f', wavPath, '-l', 'zh', '-nt', '-otxt', '-of', outPrefix, '-t', String(threads)];
-    let stderr = '';
-    let finished = false;
-    let child;
-    try {
-      child = spawn(WHISPER_EXE, args, { cwd: WHISPER_DIR, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    } catch (e) {
-      try { fs.unlinkSync(wavPath); } catch (x) {}
-      sendJson(res, 500, { error: '语音识别启动失败：' + e.message });
-      return;
-    }
-
-    const timer = setTimeout(function () {
-      if (finished) return;
-      finished = true;
-      killTree(child);
-      cleanup();
-      sendJson(res, 504, { error: '识别超时，换短一点的句子再试' });
-    }, 120000);
-
-    function cleanup() {
-      try { fs.unlinkSync(wavPath); } catch (e) {}
-      try { fs.unlinkSync(txtPath); } catch (e) {}
-    }
-
-    child.stderr.on('data', function (d) {
-      if (stderr.length < 2000) stderr += d.toString();
-    });
-    child.on('error', function (e) {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      cleanup();
-      sendJson(res, 500, { error: '语音识别启动失败：' + e.message });
-    });
-    child.on('close', function (code) {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      let text = '';
-      try { text = fs.readFileSync(txtPath, 'utf8'); } catch (e) {}
-      cleanup();
-      text = text.replace(/\[BLANK_AUDIO\]/gi, '').replace(/\(.*?\)/g, '').trim();
-      if (!text && code !== 0) {
-        sendJson(res, 500, { error: '识别失败', detail: stderr.replace(/\s+/g, ' ').slice(-300) });
-        return;
-      }
+    transcribeViaServer(buf).then(function (text) {
       sendJson(res, 200, { text: text });
+    }).catch(function () {
+      transcribeViaCli(buf, function (err, text) {
+        if (err) { sendJson(res, 500, { error: '识别失败', detail: String(err.message || err).slice(-300) }); return; }
+        sendJson(res, 200, { text: text });
+      });
     });
   }).catch(function (e) {
     sendJson(res, 500, { error: e.message || '读取音频失败' });
@@ -1170,4 +1226,5 @@ setInterval(function () {
 server.listen(PORT, HOST, function () {
   log('已启动 http://' + HOST + ':' + PORT);
   log('工作区 ' + WORKSPACE + '，后台智能体 ' + CLAUDE_EXE);
+  startWhisperServer();
 });
