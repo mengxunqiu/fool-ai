@@ -347,7 +347,7 @@ function startWhisperServer() {
   const serverExe = path.join(WHISPER_DIR, 'server.exe');
   if (!fs.existsSync(serverExe) || !fs.existsSync(WHISPER_MODEL)) return;
   try {
-    whisperChild = spawn(serverExe, ['-m', WHISPER_MODEL, '--host', '127.0.0.1', '--port', String(WHISPER_SERVER_PORT), '-t', String(whisperThreads()), '-l', 'zh'], {
+    whisperChild = spawn(serverExe, ['-m', WHISPER_MODEL, '--host', '127.0.0.1', '--port', String(WHISPER_SERVER_PORT), '-t', String(whisperThreads()), '-l', 'zh', '--prompt', '以下是普通话的句子，请用简体中文输出。', '-nf'], {
       cwd: WHISPER_DIR,
       windowsHide: true,
       stdio: 'ignore'

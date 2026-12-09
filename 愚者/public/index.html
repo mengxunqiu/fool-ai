@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0d0e13">
 <meta name="color-scheme" content="dark">
-<title>愚者 2.1.2</title>
+<title>愚者 2.1.4</title>
 <link rel="icon" href="/icon.png?v=fool3">
 <style>
 :root {
@@ -916,7 +916,7 @@ button { font-family: inherit; }
     <div class="side-brand">
       <span class="side-logo" aria-hidden="true"><img src="/creature-8-avatar.png" alt=""></span>
       <div>
-        <div class="side-name">愚者<span class="side-ver">v2.1.2</span></div>
+        <div class="side-name">愚者<span class="side-ver">v2.1.4</span></div>
         <div class="side-sub">LORD OF THE MYSTERIES</div>
       </div>
     </div>
@@ -2645,6 +2645,17 @@ button { font-family: inherit; }
     for (var i = 0; i < T2S_PAIRS.length; i += 2) m[T2S_PAIRS[i]] = T2S_PAIRS[i + 1];
     return m;
   })();
+  function isHallucination(t) {
+    if (!t) return true;
+    var compact = t.replace(/[\s,.，。!！?？、]/g, '');
+    if (compact.length <= 1) return true;
+    if (compact.length <= 12) {
+      for (var i = 0; i < HALLU_WORDS.length; i++) {
+        if (compact.indexOf(HALLU_WORDS[i]) >= 0) return true;
+      }
+    }
+    return false;
+  }
   function toSimplified(str) {
     var out = '';
     for (var i = 0; i < str.length; i++) {
@@ -2661,6 +2672,8 @@ button { font-family: inherit; }
   var speechBase = '';
   var speechBusy = false;
   var speechWanted = false;
+  var speechStartAt = 0;
+  var HALLU_WORDS = ['谢谢观看', '谢谢收看', '感谢收看', '请不吝点赞', '订阅', '转发', '打赏', '明镜', '字幕', 'Amara', 'www.', '字幕由', '本字幕'];
   var SPEECH_PLACEHOLDER = '写下你的问题，或拖入文件…';
 
   function speechSupported() {
@@ -2737,6 +2750,7 @@ button { font-family: inherit; }
     };
     speechRecorder.onstop = function () { finishSpeech(); };
     speechRecorder.start();
+    speechStartAt = Date.now();
     speechListening = true;
     micBtn.classList.add('listening');
     statusHintEl.textContent = '正在听…松开空格结束';
@@ -2759,7 +2773,8 @@ button { font-family: inherit; }
     micBtn.classList.remove('listening');
     var blob = new Blob(speechChunks, { type: 'audio/webm' });
     speechChunks = [];
-    if (!blob.size) {
+    if (!blob.size || (speechStartAt && Date.now() - speechStartAt < 500)) {
+      toast('说话时间太短，按住空格多说一会儿');
       statusHintEl.textContent = DEFAULT_HINT;
       inputEl.placeholder = SPEECH_PLACEHOLDER;
       return;
@@ -2789,6 +2804,10 @@ button { font-family: inherit; }
       var j = await resp.json();
       if (!resp.ok) throw new Error(j.error || '识别失败');
       var text = toSimplified(String(j.text || '').trim());
+      if (isHallucination(text)) {
+        toast('没听清，再说一次');
+        return;
+      }
       if (text) {
         inputEl.value = (speechBase + text).trim();
         autoResize();

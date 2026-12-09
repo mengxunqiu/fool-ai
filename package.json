@@ -1,7 +1,7 @@
 {
   "name": "fool-ai",
   "productName": "愚者",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "description": "住在你电脑里的本地 AI 助手：能读写文件、执行命令、连接任意 AI 模型",
   "author": "Fool AI",
   "license": "MIT",
@@ -63,6 +63,7 @@
         "to": "whisper",
         "filter": [
           "main.exe",
+          "server.exe",
           "whisper.dll",
           "SDL2.dll",
           "ggml-base-q5_1.bin"
