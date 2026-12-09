@@ -58,6 +58,9 @@ function bootstrap() {
   process.env.FOOL_HOME = home;
   process.env.FOOL_WORKSPACE = ws;
   process.env.FOOL_KEEPALIVE = '1';
+  process.env.FOOL_PUBLIC = app.isPackaged
+    ? path.join(process.resourcesPath, 'public')
+    : path.join(__dirname, '愚者', 'public');
   process.env.FOOL_WHISPER = app.isPackaged
     ? path.join(process.resourcesPath, 'whisper')
     : path.join(__dirname, 'whisper');
