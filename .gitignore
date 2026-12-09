@@ -7,3 +7,4 @@ memory.md
 运行日志.txt
 *.log
 .DS_Store
+dist2/
