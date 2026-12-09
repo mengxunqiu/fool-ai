@@ -24,7 +24,7 @@ const USAGE_FILE = path.join(DATA_DIR, 'usage.json');
 const KEEP_ALIVE = process.env.FOOL_KEEPALIVE === '1';
 const WHISPER_DIR = process.env.FOOL_WHISPER || path.join(APP_DIR, '..', 'whisper');
 const WHISPER_EXE = path.join(WHISPER_DIR, 'main.exe');
-const WHISPER_MODEL = path.join(WHISPER_DIR, 'ggml-base-q5_1.bin');
+const WHISPER_MODEL = process.env.FOOL_WHISPER_MODEL || path.join(WHISPER_DIR, 'ggml-small-q5_1.bin');
 const WHISPER_SERVER_PORT = Number(process.env.FOOL_WHISPER_PORT) || 8768;
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
